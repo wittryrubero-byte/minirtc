@@ -1,4 +1,5 @@
 #include "datachannel_transport.h"
+#include "video_frame_rate.h"
 
 #include <algorithm>
 #include <future>
@@ -99,7 +100,7 @@ int DataChannelTransport::UpdateVideoSettings(
     MiniRtcVideoQuality quality, int frame_rate,
     MiniRtcVideoDegradationPreference preference) {
   if (quality < MiniRtcVideoQualityLow || quality > MiniRtcVideoQualityHigh ||
-      (frame_rate != 30 && frame_rate != 60) ||
+      !IsSupportedVideoFrameRate(frame_rate) ||
       preference > MiniRtcVideoDegradationPreference::Balanced)
     return -1;
   std::future<int> result;

@@ -1,14 +1,19 @@
 #include "openh264_encoder.h"
 
+#include <algorithm>
 #include <chrono>
 
 #include "libyuv.h"
 #include "log.h"
+#include "video_frame_rate.h"
 
 // #define SAVE_RECEIVED_NV12_STREAM
 // #define SAVE_ENCODED_H264_STREAM
 
 namespace minirtc {
+namespace {
+constexpr int kOpenH264MaxFrameRate = 60;
+}  // namespace
 
 static void Nv12ToI420(unsigned char* Src_data, int src_width, int src_height,
                        unsigned char* Dst_data) {
@@ -176,7 +181,7 @@ int OpenH264Encoder::Init(const MediaCodecConfig& config) {
   target_bitrate_ =
       ClampEncoderTargetBitrate(config.init_bitrate, max_bitrate_);
   max_payload_size_ = config.max_payload_size;
-  max_fps_ = config.max_frame_rate;
+  max_fps_ = std::clamp(config.max_frame_rate, 1, kOpenH264MaxFrameRate);
   desktop_realtime_rate_control_ = config.UseDesktopRealtimeRateControl();
   video_content_type_ = config.video_content_type;
   video_degradation_preference_ = config.video_degradation_preference;
@@ -413,7 +418,11 @@ int OpenH264Encoder::SetTargetBitrate(int bitrate) {
 }
 
 int OpenH264Encoder::SetTargetFrameRate(int frame_rate) {
-  if (!openh264_encoder_ || frame_rate < 1 || frame_rate > 60) return -1;
+  if (!openh264_encoder_ || frame_rate < 1 || frame_rate > kMaxVideoFrameRate)
+    return -1;
+  // OpenH264 clips its rate model to 60 fps; higher targets still pace input
+  // upstream, so accept them and configure the encoder at its own ceiling.
+  frame_rate = std::min(frame_rate, kOpenH264MaxFrameRate);
   if (frame_rate == max_fps_) return 0;
   float fps = static_cast<float>(frame_rate);
   const int result =

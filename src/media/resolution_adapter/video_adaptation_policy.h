@@ -57,8 +57,11 @@ public:
 
   static int MinimumFrameRate(int configured_frame_rate,
                               bool balanced = false) {
-    return balanced ? kBalancedFrameRate
-                    : (configured_frame_rate <= 30 ? 25 : 45);
+    if (balanced) return kBalancedFrameRate;
+    if (configured_frame_rate <= 30) return 25;
+    if (configured_frame_rate <= 60) return 45;
+    // High-refresh streams keep the same 3/4 floor ratio as 60 fps.
+    return configured_frame_rate * 3 / 4;
   }
 
   static int UpgradeFrameRate(int configured_frame_rate,
@@ -70,7 +73,10 @@ public:
     // probing a higher spatial rung. A 60 fps stream that only just reaches
     // 45 fps at the lower resolution is very likely to fall below the floor
     // immediately after an upgrade.
-    return configured_frame_rate <= 30 ? 28 : 55;
+    if (configured_frame_rate <= 30) return 28;
+    if (configured_frame_rate <= 60) return 55;
+    // ~11/12 of the target, matching the 60 fps ratio (55/60).
+    return configured_frame_rate * 11 / 12;
   }
 
   static bool IsUpgradeFrameRateHealthy(int configured_frame_rate,
