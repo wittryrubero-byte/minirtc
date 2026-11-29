@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstring>
 #include <map>
+#include <thread>
 
 #include "android_codec_support.h"
 
@@ -77,6 +78,7 @@ struct AndroidCodecState {
   int crop_left = 0, crop_top = 0, crop_right = 0, crop_bottom = 0;
   std::vector<uint8_t> csd;
   std::map<int64_t, Pending> pending;
+  int64_t last_output_us = 0;
   void Stop() {
     std::lock_guard<std::mutex> lock(mutex);
     if (codec) {
@@ -304,6 +306,7 @@ std::function<void()> DrainOne(const std::shared_ptr<AndroidCodecState>& state,
     s.failed = true;
     return {};
   }
+  s.last_output_us = clock->CurrentTimeUs();
   DecodedFrame frame;
   frame.SetWidth(w);
   frame.SetHeight(h);
@@ -622,37 +625,76 @@ AndroidMediaCodec::Result AndroidMediaCodec::Decode(
   if ((!state_ || width_ != w || height_ != h) && !Configure(w, h)) {
     return Result::ConfigureFailed;
   }
-  bool success = false;
-  {
-    std::lock_guard<std::mutex> codec_lock(state_->mutex);
-    auto& s = *state_;
-    if (!s.failed) {
-      const ssize_t index = AMediaCodec_dequeueInputBuffer(s.codec, 10000);
-      if (index >= 0) {
-        size_t capacity = 0;
-        auto* input = AMediaCodec_getInputBuffer(s.codec, index, &capacity);
-        if (input && capacity >= frame.Size()) {
-          std::memcpy(input, frame.Buffer(), frame.Size());
-          const int64_t pts = next_pts_ =
-              std::max(next_pts_ + 1, clock_->CurrentTimeUs());
-          success = AMediaCodec_queueInputBuffer(
-                        s.codec, index, 0, frame.Size(), pts, 0) == AMEDIA_OK;
-          if (success)
-            s.pending.emplace(pts, Pending{frame.CapturedTimestamp(),
-                                           frame.ReceivedTimestamp(),
-                                           clock_->CurrentTimeUs(),
-                                           {},
-                                           callback});
+  bool success = false, busy = false;
+  // Poll for a free input buffer without holding the codec lock across the
+  // wait: the drain thread needs that lock to release output buffers, which
+  // is what frees input buffers. A full queue is back-pressure, not failure.
+  const int64_t deadline = clock_->CurrentTimeUs() + 50000;
+  for (;;) {
+    {
+      std::lock_guard<std::mutex> codec_lock(state_->mutex);
+      auto& s = *state_;
+      if (s.failed) break;
+      const ssize_t index = AMediaCodec_dequeueInputBuffer(s.codec, 0);
+      if (index == AMEDIACODEC_INFO_TRY_AGAIN_LATER) {
+        busy = true;
+      } else {
+        busy = false;
+        if (index >= 0) {
+          size_t capacity = 0;
+          auto* input = AMediaCodec_getInputBuffer(s.codec, index, &capacity);
+          if (input && capacity >= frame.Size()) {
+            std::memcpy(input, frame.Buffer(), frame.Size());
+            const int64_t pts = next_pts_ =
+                std::max(next_pts_ + 1, clock_->CurrentTimeUs());
+            success = AMediaCodec_queueInputBuffer(
+                          s.codec, index, 0, frame.Size(), pts, 0) == AMEDIA_OK;
+            if (success)
+              s.pending.emplace(pts, Pending{frame.CapturedTimestamp(),
+                                             frame.ReceivedTimestamp(),
+                                             clock_->CurrentTimeUs(),
+                                             {},
+                                             callback});
+          }
         }
+        break;
       }
     }
+    if (clock_->CurrentTimeUs() >= deadline) break;
+    wake_.notify_one();
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
   }
   if (success) {
     ++input_sequence_;
     wake_.notify_one();
     return Result::Ok;
   }
-  return Result::CodecError;
+  return busy ? Result::Busy : Result::CodecError;
+}
+
+int64_t AndroidMediaCodec::LastOutputUs() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!state_) return 0;
+  std::lock_guard<std::mutex> codec_lock(state_->mutex);
+  return state_->last_output_us;
+}
+
+bool AndroidMediaCodec::IsSyncFrame(VideoCodecType type, const uint8_t* data,
+                                    size_t size) {
+  if (!data || !size) return false;
+  if (type == VideoCodecType::AV1) {
+    Dav1dSequenceHeader header{};
+    return dav1d_parse_sequence_header(&header, data, size) == 0;
+  }
+  // Annex B: an IDR slice (NAL type 5) starts a new sequence. Parameter sets
+  // alone are not enough, since some encoders repeat them on delta frames.
+  for (size_t i = 0; i + 3 < size; ++i) {
+    if (data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1) {
+      if ((data[i + 3] & 0x1F) == 5) return true;
+      i += 2;
+    }
+  }
+  return false;
 }
 int AndroidMediaCodec::ForceIdr() {
   std::lock_guard<std::mutex> lock(mutex_);

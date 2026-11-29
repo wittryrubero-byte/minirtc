@@ -27,6 +27,9 @@ class AndroidMediaCodec final {
     NeedKeyFrame,
     ConfigureFailed,
     CodecError,
+    // No input buffer became free in time: transient back-pressure, the
+    // frame was not queued. Not a component failure.
+    Busy,
   };
 
   AndroidMediaCodec(std::shared_ptr<SystemClock> clock, VideoCodecType type,
@@ -45,6 +48,11 @@ class AndroidMediaCodec final {
   // Invalidate retained Surface frames before an adapter switches to software.
   void Stop();
   static bool IsValidSize(int width, int height);
+  // True for an access unit that starts a new decodable sequence (H.264 IDR,
+  // AV1 sequence header), after which earlier frames are not needed.
+  static bool IsSyncFrame(VideoCodecType type, const uint8_t* data, size_t size);
+  // Monotonic time of the most recent decoded output, or 0 before the first.
+  int64_t LastOutputUs() const;
 
  private:
   bool Configure(int width, int height);
