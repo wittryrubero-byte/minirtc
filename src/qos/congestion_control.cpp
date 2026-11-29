@@ -62,8 +62,9 @@ CongestionControl::CongestionControl(StartingBitrates starting_bitrates,
   starting_bitrates_ = starting_bitrates;
   TargetRateConstraints constraints;
   constraints.min_data_rate = DataRate::BitsPerSec(300000);
+  // Paths start as direct; SetRelayPath lowers the ceiling for relays.
   constraints.max_data_rate =
-      DataRate::BitsPerSec(kDefaultMaxNetworkBitrateBps);
+      DataRate::BitsPerSec(kDirectMaxNetworkBitrateBps);
   constraints.starting_rate =
       DataRate::BitsPerSec(starting_bitrates_.direct_bps);
   initial_constraints_ = constraints;
@@ -82,6 +83,8 @@ NetworkControlUpdate CongestionControl::SetRelayPath(bool relay_path,
   const DataRate start =
       DataRate::BitsPerSec(relay_path ? starting_bitrates_.relay_bps
                                       : starting_bitrates_.direct_bps);
+  const DataRate max_rate = DataRate::BitsPerSec(
+      relay_path ? kDefaultMaxNetworkBitrateBps : kDirectMaxNetworkBitrateBps);
   bandwidth_estimation_->OnRouteChange(
       relay_path ? relay_config_.loss_recovery_max_increase : 1.3);
   if (relay_path) {
@@ -100,8 +103,10 @@ NetworkControlUpdate CongestionControl::SetRelayPath(bool relay_path,
   }
   if (initial_constraints_) {
     initial_constraints_->starting_rate = start;
+    initial_constraints_->max_data_rate = max_rate;
     return update;
   }
+  max_data_rate_ = max_rate;
 
   // A new ICE path has its own capacity and timing. Never carry a relay's
   // loss/delay history or probe results onto a direct path (or vice versa).

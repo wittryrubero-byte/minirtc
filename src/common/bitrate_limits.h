@@ -8,8 +8,13 @@
 
 namespace minirtc {
 
+// Ceiling on relayed (TURN) paths, shared with other users of the relay.
 inline constexpr int kDefaultMaxNetworkBitrateBps = 20'000'000;
-inline constexpr int kDefaultMaxEncoderBitrateBps = 30'000'000;
+// Ceiling on direct paths. Large 4K delta frames (window drags, scrolling)
+// must drain within a few milliseconds; at 20 Mbps a single frame queued for
+// tens of milliseconds. Congestion control still adapts below this.
+inline constexpr int kDirectMaxNetworkBitrateBps = 80'000'000;
+inline constexpr int kDefaultMaxEncoderBitrateBps = 100'000'000;
 inline constexpr int kMaxEncoderOvershootPercent = 50;
 
 struct StartingBitrates {
